@@ -1,6 +1,6 @@
 import { ToolError, getAuthCache, setAuthCache, waitUntil } from '@opentabs-dev/plugin-sdk';
 
-const fbRequire = <T = unknown>(moduleName: string): T | undefined => {
+export const fbRequire = <T = unknown>(moduleName: string): T | undefined => {
   try {
     const req = (globalThis as Record<string, unknown>).require as ((name: string) => T) | undefined;
     if (typeof req !== 'function') return undefined;
@@ -45,70 +45,31 @@ const requireAuth = (): FacebookAuth => {
   return auth;
 };
 
-const getDocIdCache = (): Record<string, string> => {
-  const g = globalThis as Record<string, unknown>;
-  if (!g.__fbDocIdCache || typeof g.__fbDocIdCache !== 'object') g.__fbDocIdCache = {};
-  return g.__fbDocIdCache as Record<string, string>;
-};
+type RelayQuery = { params?: { providedVariables?: Record<string, { get: () => unknown }> } };
 
-const populateFromSSRScripts = (cache: Record<string, string>): void => {
-  if (typeof document === 'undefined') return;
-  const scripts = document.querySelectorAll('script');
-  const pattern =
-    /"queryID"\s*:\s*"(\d{10,})"\s*,\s*"variables"\s*:\s*\{[^}]*\}\s*,\s*"queryName"\s*:\s*"([A-Za-z]+Query|[A-Za-z]+Mutation)"/g;
-  for (const script of scripts) {
-    const text = script.textContent ?? '';
-    for (const match of text.matchAll(pattern)) {
-      const queryId = match[1];
-      const queryName = match[2];
-      if (queryName && queryId && !cache[queryName]) cache[queryName] = queryId;
-    }
+export function withProviders(name: string, variables: Record<string, unknown>) {
+  const providers = fbRequire<RelayQuery>(name + '.graphql')?.params?.providedVariables ?? {};
+  const result = { ...variables };
+  for (const [key, provider] of Object.entries(providers)) {
+    if (key.startsWith('__relay_internal__')) result[key] = provider.get();
   }
-};
+  return result;
+}
 
-const populateDocIdCache = (): void => {
-  const knownOps = [
-    'CometMarketplaceRootQuery',
-    'CometMarketplaceSearchContentContainerQuery',
-    'CometMarketplaceSearchRootQuery',
-    'CometMarketplaceBuyingRootContentQuery',
-    'CometSaveDashboardRootQuery',
-    'CometSavePrimaryNavigationQuery',
-  ];
-  const cache = getDocIdCache();
-  for (const op of knownOps) {
-    if (cache[op]) continue;
-    const id = fbRequire<string>(`${op}_facebookRelayOperation`);
-    if (id !== undefined) cache[op] = String(id);
-  }
-  populateFromSSRScripts(cache);
-};
-
-populateDocIdCache();
-
-export const resolveDocId = (operationName: string): string => {
-  const freshId = fbRequire<string>(`${operationName}_facebookRelayOperation`);
-  if (freshId !== undefined) {
-    const cache = getDocIdCache();
-    cache[operationName] = String(freshId);
-    return String(freshId);
-  }
-  const cached = getDocIdCache()[operationName];
-  if (cached) return cached;
-  throw ToolError.internal(
-    `Could not resolve doc_id for ${operationName}. ` +
-      'The required Relay module may not be loaded — try navigating to the relevant Facebook page first.',
-  );
-};
+function resolveDocId(name: string) {
+  const id = fbRequire<string>(name + '_facebookRelayOperation');
+  if (!id || !/^\d+$/.test(String(id)))
+    throw ToolError.internal('Open a signed-in Marketplace search tab to load ' + name);
+  return String(id);
+}
 
 export const graphql = async <T = unknown>(
   operationName: string,
-  variables: Record<string, unknown> = {},
-  pageDocId?: string,
-  signal?: AbortSignal,
+  variables: Record<string, unknown>,
+  signal: AbortSignal,
 ): Promise<T[]> => {
   const auth = requireAuth();
-  const docId = pageDocId ?? resolveDocId(operationName);
+  const docId = resolveDocId(operationName);
   const body = new URLSearchParams({
     av: auth.userId,
     __user: auth.userId,
@@ -136,15 +97,20 @@ export const graphql = async <T = unknown>(
   if (resp.status === 429) throw ToolError.rateLimited('Marketplace rate limit');
   if (resp.status === 401 || resp.status === 403) throw ToolError.auth('Marketplace access unavailable');
   if (!resp.ok) throw ToolError.internal(`GraphQL request failed with status ${resp.status}`);
-  const lines = (await resp.text()).replace(/^for \(;;\);/, '').trim().split(/\r?\n/);
+  const lines = (await resp.text())
+    .replace(/^for \(;;\);/, '')
+    .trim()
+    .split(/\r?\n/);
   const data: T[] = [];
   for (const line of lines) {
     if (!line.trim()) continue;
-    const json = JSON.parse(line) as {data?: T; errors?: {code?:number}[]};
+    const json = JSON.parse(line) as { data?: T; errors?: { code?: number; severity?: string }[] };
     for (const error of json.errors ?? []) {
-      if ([4,17,32,613].includes(error.code ?? 0)) throw ToolError.rateLimited('Marketplace rate limit');
-      if ([102,190].includes(error.code ?? 0)) throw ToolError.auth('Facebook session expired');
+      if ([4, 17, 32, 613].includes(error.code ?? 0)) throw ToolError.rateLimited('Marketplace rate limit');
+      if ([102, 190].includes(error.code ?? 0)) throw ToolError.auth('Facebook session expired');
     }
+    const failure = json.errors?.find((e) => e.severity !== 'WARNING' || !json.data);
+    if (failure) throw ToolError.internal('GraphQL error ' + (failure.code ?? 'unknown'));
     if (json.data) data.push(json.data);
   }
   if (!data.length) throw ToolError.internal('GraphQL response contained no data');

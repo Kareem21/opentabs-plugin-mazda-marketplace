@@ -1,6 +1,6 @@
 {
   "name": "opentabs-plugin-mazda-marketplace",
-  "description": "Reusable Facebook Marketplace scraper plugin for Mazda car hunting",
+  "description": "Facebook Marketplace search and listing tools for OpenTabs",
   "version": "0.0.1",
   "type": "module",
   "main": "dist/adapter.iife.js",
@@ -9,12 +9,11 @@
     "opentabs",
     "mcp",
     "chrome-extension",
-    "marketplace",
-    "cars"
+    "marketplace"
   ],
   "opentabs": {
-    "displayName": "Mazda Marketplace",
-    "description": "Search Marketplace listings, fetch item details, manage saves, and read the active search location and radius",
+    "displayName": "Facebook Marketplace",
+    "description": "Search Facebook Marketplace, read listings and manage bookmarks",
     "urlPatterns": [
       "*://*.facebook.com/*"
     ],
@@ -44,7 +43,6 @@
   },
   "devDependencies": {
     "@opentabs-dev/plugin-tools": "^0.0.116",
-    "jiti": "^2.7.0",
     "typescript": "^5.6.0",
     "zod": "^4.6.7"
   },

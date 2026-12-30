@@ -1,6 +1,6 @@
 # Facebook Marketplace for OpenTabs
 
-Search Marketplace and read vehicle listings from a signed-in Facebook tab.
+Search Marketplace and read listings from a signed-in Facebook tab.
 The plugin started as a Mazda search tool, which is why its OpenTabs name is
 `mazda-marketplace`. It has no make or model restriction.
 
@@ -27,72 +27,70 @@ ask for approval if the client only needs to read listings.
 
 ## Search
 
-Set the city and radius in Marketplace first. Check the current location before
-running a search, especially if another job uses the same browser profile.
+Open a signed-in Facebook Marketplace search tab. Run one query with a city
+and radius, or replace `location` with numeric `latitude` and `longitude`.
 
 ```sh
-opentabs tool call mazda-marketplace__marketplace_current_location '{}'
 opentabs tool call mazda-marketplace__marketplace_search \
-  '{"query":"mazda3","state":"MD","min_year":2014,"max_year":2018,"max_price":7000,"sedan_only":true,"exclude_sold":true}'
+  '{"query":"office chair","location":"Germantown, MD","radius_miles":10,"limit":100}'
 ```
 
-Search reads the first server-rendered results page. The plugin applies the
-filters locally. Narrowing the price range does not fetch additional pages.
-A result outside the selected radius can still appear. The state filter uses
-the location label, and the sedan filter looks for the word "sedan" in the title.
+The plugin resolves the city through Marketplace address search. For ambiguous
+locations, use a more specific label or coordinates. The radius is converted
+to the nearest whole kilometre, with a minimum of one. Search leaves account
+settings unchanged and returns Facebook's results in order. The only local
+selection step is deduplication by listing ID.
 
-For repeat searches, pass `known_prices` as a JSON object mapping listing IDs
-to the previous `price_amount` strings. The plugin skips matching prices.
-Omit this field to pick up changes to descriptions or other details.
+Optional filters include dollar amounts in `min_price` and `max_price`,
+`category_id` (a numeric string), `available`, `item_condition`, and
+`last_n_days` (today plus the preceding N UTC dates). Supported sort orders
+are `PRICE_ASCEND`, `PRICE_DESCEND`, `CREATION_TIME_DESCEND` and
+`DISTANCE_ASCEND`. Set `limit` to a positive integer up to 20,000 or omit it
+for all results.
 
-## Listing details
+## Pagination
 
-Copy a listing ID from the search response. Keep it as a string to avoid
-losing digits when a client parses JSON.
+Each request uses the same Marketplace pagination operation. The first
+cursor is null. Each later request follows the preceding end cursor, even
+when a page has no organic listings. This follows the
+[reference iterator](https://github.com/XD-MHLOO/facebook-gql-scraper/blob/651aceb257f32419d67e71bcc7b5b729d9231569/facebook_gql_scraper/structures.py#L4036).
 
-```sh
-opentabs tool call mazda-marketplace__marketplace_item '{"id":"1234567890123456"}'
-opentabs tool call mazda-marketplace__marketplace_batch \
-  '{"ids":["1234567890123456","2345678901234567"]}'
-```
+OpenTabs limits execution time. A tool call reads up to eight pages by
+default. Set `max_pages` from 1 to 20 to adjust the per-call budget.
 
-The IDs above are placeholders. The first read fetches a listing page and
-looks for a compatible Facebook query. When it finds one, the plugin reuses
-the query for up to 15 minutes, changing the listing ID on each request.
-The returned `source` is `graphql` for a direct query or `relay` for data
-extracted from a page. Neither path navigates the active tab.
+| Reason | Caller action |
+| --- | --- |
+| `end` | Facebook reported the end of the feed. |
+| `limit` | The requested number of unique results was returned. |
+| `budget`, `page_limit` | Append the returned listings. Repeat the original input with the returned `resume` object. |
+| `error`, `missing_feed` | Keep partial results. Resolve the cause before resuming. |
+| `missing_cursor`, `cursor_loop`, `safety_limit` | Stop and mark the search incomplete. |
 
-A batch accepts one to ten IDs and reads each distinct ID once, in order.
-It reserves time to return before the OpenTabs execution timeout. Process
-`items` first. If `remaining` contains IDs, submit those in the next call.
-If the response includes `error`, resolve it before resuming.
+The checkpoint includes the center, filters, UTC day, previous cursors and
+seen IDs. The safety bounds are 500 pages and 20,000 checkpoint IDs.
+`total` counts distinct listings across calls. `requests` counts feed
+requests in the current call and excludes location lookup.
 
-A `matched` result means the plugin found a title for the requested ID.
-An `unverified` result does not establish that the vehicle sold. Mileage,
-title status, description and location can be absent. Use the search location
-when the detail response omits it, and treat missing title status as unknown.
+## Other tools
 
-## Saved listings
+Prefix the following names with `mazda-marketplace__`.
 
-| Tool suffix | Required browser page | Behavior |
+| Tool | Input | Behavior |
 | --- | --- | --- |
-| `marketplace_saved_list` | Marketplace saved items | Reads links currently rendered on the page. Scroll first to load more. |
-| `marketplace_save` | Requested listing | Clicks Save and checks for Unsave. |
-| `marketplace_unsave` | Requested listing | Clicks Unsave and checks for Save. |
+| marketplace_item | id | Read the requested listing by string ID through GraphQL. |
+| marketplace_batch | ids | Read up to ten IDs. Check remaining IDs and errors. |
+| marketplace_current_location | {} | Read the account location label. Each search has its own center and radius. |
+| marketplace_save | id | Check the current bookmark, save if needed and verify. |
+| marketplace_unsave | id | Check the current bookmark, remove if needed and verify. |
+| marketplace_saved_list | {} | Read visible listings on an open Marketplace Saved page. This separate tool uses the DOM. |
 
-Prefix each suffix with `mazda-marketplace__`. The list tool takes `{}`.
-Save and Unsave take the same ID argument as the item tool. If the returned
-status is `unconfirmed`, inspect the listing before retrying. With multiple
-Facebook tabs open, pass the target `tabId` from `browser_list_tabs`.
+An unverified detail response does not establish sale status. Never retry
+an unconfirmed bookmark change automatically. Inspect its state first.
 
-## Development
+## Migration
 
-`npm test` compiles the TypeScript sources and runs the Node test suite with
-synthetic data. No Facebook account is needed for the tests. After a change,
-run `npm run build` and verify the loaded tools with `opentabs tool list`.
-Restart the OpenTabs server if it still serves the previous build.
-
-Facebook's internal query names, response fields and page controls can change
-independently. When diagnosing a failed read, compare the requested ID,
-`source`, `status` and optional `transport_note` before changing the parser.
-Keep session credentials and listing exports out of the repository.
+The prior first-page, cursor and price-band tools are replaced by
+`marketplace_search`. Provide a center and radius on each new search.
+Vehicle preferences, local state filters and keyword expansion are outside
+the search tool. The registered plugin ID stays unchanged for existing
+OpenTabs permissions.
